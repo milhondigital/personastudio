@@ -21,8 +21,9 @@ export function JobCard({ job, onChange, compact }: { job: Job; onChange: () => 
           <span className={`status s-${job.status}`}>{STATUS_LABEL[job.status]}</span>
         </div>
         <div className="muted small">
-          {job.model} · {job.resolution} · {job.inputSeconds?.toFixed(0)} s · {usd(job.estUsd)}
+          {job.model} · {job.resolution} · {job.inputSeconds?.toFixed(0)} s{job.parts > 0 ? ` · ${job.parts} partes` : ""} · {usd(job.estUsd)}
         </div>
+        {running && job.progress && <div className="small warn-text">{job.progress}</div>}
         {job.error && <div className={failed ? "error small" : "muted small"}>{job.error}</div>}
         {job.expiresAt && (
           <div className="muted small">Disponível até {new Date(job.expiresAt).toLocaleDateString("pt-BR")}</div>

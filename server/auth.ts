@@ -42,7 +42,15 @@ export function requireUser(req: Request, res: Response, next: NextFunction) {
 /** Chave Higgsfield a usar para este aluno: a dele, ou a do dono (HF_CREDENTIALS) se existir. */
 export function credentialsFor(userId: number): { credentials: string; source: "own" | "owner" } | null {
   const row = db.prepare("SELECT key_enc FROM hf_accounts WHERE user_id = ?").get(userId) as { key_enc: string } | undefined;
-  if (row) return { credentials: decrypt(row.key_enc), source: "own" };
+  if (row) {
+    try {
+      return { credentials: decrypt(row.key_enc), source: "own" };
+    } catch {
+      // APP_SECRET mudou: a chave salva não pode mais ser lida. O aluno precisa colar de novo.
+      db.prepare("DELETE FROM hf_accounts WHERE user_id = ?").run(userId);
+      console.warn(`[auth] chave do usuário ${userId} ilegível (APP_SECRET mudou?) e foi removida`);
+    }
+  }
   if (env.ownerCredentials) return { credentials: env.ownerCredentials, source: "owner" };
   return null;
 }

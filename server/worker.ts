@@ -6,16 +6,20 @@ import { clientFor } from "./auth";
 import { env } from "./env";
 import { HiggsfieldClient, HiggsfieldError, normalizeStatus } from "./higgsfield";
 import { imageModel, videoModel } from "./models";
-import { abs, contentTypeOf, downloadTo, extFromUrl } from "./media";
+import { abs, contentTypeOf, cutPart, downloadTo, extFromUrl, joinParts, planParts } from "./media";
+import { randomToken } from "./crypto";
 
 export interface JobRow {
   id: number;
   user_id: number;
-  kind: "character_option" | "video";
+  kind: "character_option" | "video" | "video_part";
   model: string;
   status: string;
   character_id: number | null;
   input_video: string | null;
+  input_seconds: number | null;
+  character_name: string | null;
+  parent_id: number | null;
   prompt: string;
   params: string;
   request_id: string | null;
@@ -69,9 +73,72 @@ async function buildRequest(job: JobRow, client: HiggsfieldClient): Promise<{ en
   };
 }
 
+/** Vídeo maior que o limite do modelo: corta em partes e cria um job filho para cada uma. */
+async function split(job: JobRow) {
+  const m = videoModel(job.model)!;
+  const plan = planParts(job.input_seconds ?? 0, m.maxSeconds);
+  try {
+    const files: string[] = [];
+    for (const p of plan) files.push(await cutPart(job.input_video!, p.start, p.duration));
+    const t = now();
+    const ins = db.prepare(
+      `INSERT INTO jobs (user_id, kind, model, status, character_id, character_name, input_video, input_seconds, prompt, params,
+         idempotency_key, parent_id, part_index, part_start, created_at, updated_at)
+       VALUES (?, 'video_part', ?, 'pending', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+    );
+    db.transaction(() => {
+      plan.forEach((p, i) =>
+        ins.run(job.user_id, job.model, job.character_id, job.character_name, files[i], p.duration, job.prompt,
+          JSON.stringify({ resolution: JSON.parse(job.params).resolution }), randomToken(24), job.id, i, p.start, t, t),
+      );
+      update(job.id, { status: "running", progress: `0/${plan.length} partes prontas`, next_poll_at: now() + 5000 });
+    })();
+  } catch (e) {
+    fail(job, "failed", `Não foi possível dividir o vídeo: ${(e as Error).message.slice(0, 200)}`);
+  }
+}
+
+/** Acompanha as partes; quando todas ficam prontas, junta tudo num vídeo só. */
+async function pollParent(job: JobRow) {
+  const parts = db
+    .prepare("SELECT id, status, error, result_file, est_usd FROM jobs WHERE parent_id = ? ORDER BY part_index")
+    .all(job.id) as { id: number; status: string; error: string | null; result_file: string | null; est_usd: number | null }[];
+  const bad = parts.findIndex((p) => ["failed", "nsfw", "canceled"].includes(p.status));
+  if (bad >= 0) {
+    db.prepare("UPDATE jobs SET status = 'canceled', error = 'Cancelada porque outra parte falhou.', finished_at = ? WHERE parent_id = ? AND status = 'pending'").run(now(), job.id);
+    if (parts.some((p) => ["queued", "running"].includes(p.status))) {
+      return update(job.id, { progress: `Parte ${bad + 1} falhou; esperando as outras terminarem…`, next_poll_at: now() + 5000 });
+    }
+    return fail(job, parts[bad].status === "canceled" ? "canceled" : "failed", `Parte ${bad + 1}/${parts.length}: ${parts[bad].error ?? "falhou"}`);
+  }
+  const done = parts.filter((p) => p.status === "completed").length;
+  if (done < parts.length) {
+    return update(job.id, { progress: `${done}/${parts.length} partes prontas`, next_poll_at: now() + 5000 });
+  }
+  update(job.id, { progress: "Juntando as partes…" });
+  try {
+    const file = await joinParts(parts.map((p) => p.result_file!), job.input_video!);
+    update(job.id, {
+      status: "completed",
+      result_file: file,
+      progress: `${parts.length} partes`,
+      est_usd: parts.reduce((s, p) => s + (p.est_usd ?? 0), 0),
+      error: null,
+      finished_at: now(),
+      expires_at: now() + env.retentionDays * 86400_000,
+    });
+  } catch (e) {
+    fail(job, "failed", `Não foi possível juntar as partes: ${(e as Error).message.slice(0, 200)}`);
+  }
+}
+
 async function submit(job: JobRow) {
   const client = clientFor(job.user_id);
   if (!client) return fail(job, "failed", "Conecte sua conta Higgsfield em Configurações.");
+  if (job.kind === "video") {
+    const m = videoModel(job.model);
+    if (m && (job.input_seconds ?? 0) > m.maxSeconds + 0.05) return split(job);
+  }
   try {
     const { endpoint, body } = await buildRequest(job, client);
     let est_usd: number | null = null;
@@ -94,6 +161,7 @@ async function submit(job: JobRow) {
 }
 
 async function poll(job: JobRow, createdAt: number) {
+  if (job.kind === "video" && !job.request_id) return pollParent(job);
   const client = clientFor(job.user_id);
   if (!client || !job.request_id) return fail(job, "failed", "Conta Higgsfield desconectada durante a geração.");
   const nextDelay = Math.min(10_000, Math.round(job.poll_delay * 1.5));
@@ -102,16 +170,16 @@ async function poll(job: JobRow, createdAt: number) {
     const s = await client.status(job.request_id);
     const st = normalizeStatus(s.status);
     if (st === "completed") {
-      const url = job.kind === "video" ? s.video?.url : s.images?.[0]?.url;
+      const isVideo = job.kind !== "character_option";
+      const url = isVideo ? s.video?.url : s.images?.[0]?.url;
       if (!url) return fail(job, "failed", "O Higgsfield concluiu sem devolver o arquivo. Fale com o suporte deles com o request_id.");
-      const isVideo = job.kind === "video";
       const file = await downloadTo(url, isVideo ? "results" : "drafts", extFromUrl(url, isVideo ? ".mp4" : ".png"));
       update(job.id, {
         status: "completed",
         result_file: file,
         error: null,
         finished_at: now(),
-        expires_at: isVideo ? now() + env.retentionDays * 86400_000 : null,
+        expires_at: job.kind === "video" ? now() + env.retentionDays * 86400_000 : null,
       });
     } else if (st === "failed") fail(job, "failed", s.error || "A geração falhou no Higgsfield (sem cobrança).");
     else if (st === "nsfw") fail(job, "nsfw", "Bloqueado pela moderação do Higgsfield (sem cobrança).");
@@ -150,12 +218,9 @@ async function tick() {
 /** Apaga vídeos vencidos e rascunhos de personagem não salvos. */
 function cleanup() {
   const expired = db
-    .prepare("SELECT id, result_file, input_video FROM jobs WHERE kind = 'video' AND expires_at IS NOT NULL AND expires_at < ?")
-    .all(now()) as { id: number; result_file: string | null; input_video: string | null }[];
-  for (const j of expired) {
-    for (const f of [j.result_file, j.input_video]) if (f) fs.rmSync(abs(f), { force: true });
-    db.prepare("DELETE FROM jobs WHERE id = ?").run(j.id);
-  }
+    .prepare("SELECT id FROM jobs WHERE kind = 'video' AND expires_at IS NOT NULL AND expires_at < ?")
+    .all(now()) as { id: number }[];
+  for (const j of expired) deleteJob(j.id, true);
   const drafts = db
     .prepare("SELECT id, result_file FROM jobs WHERE kind = 'character_option' AND created_at < ?")
     .all(now() - 2 * 86400_000) as { id: number; result_file: string | null }[];
@@ -164,6 +229,17 @@ function cleanup() {
     db.prepare("DELETE FROM jobs WHERE id = ?").run(j.id);
   }
   db.prepare("DELETE FROM sessions WHERE expires_at < ?").run(now());
+}
+
+/** Apaga o job, as partes dele e os arquivos (o vídeo base só se `withInput`). */
+export function deleteJob(id: number, withInput: boolean) {
+  const rows = db.prepare("SELECT id, kind, result_file, input_video FROM jobs WHERE id = ? OR parent_id = ?").all(id, id) as
+    { id: number; kind: string; result_file: string | null; input_video: string | null }[];
+  for (const r of rows) {
+    if (r.result_file) fs.rmSync(abs(r.result_file), { force: true });
+    if (r.input_video && (r.kind === "video_part" || withInput)) fs.rmSync(abs(r.input_video), { force: true });
+  }
+  db.prepare("DELETE FROM jobs WHERE id = ? OR parent_id = ?").run(id, id);
 }
 
 export function startWorker() {

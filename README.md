@@ -22,7 +22,8 @@ Navegador (React)  →  servidor Node (Express + SQLite)  →  API Higgsfield (a
 2. O worker sobe as imagens do personagem e o vídeo para o CDN do Higgsfield (`/files/generate-upload-url`).
 3. Ele pede o preço exato (`/estimate/...`, que não cobra nada) e envia com `Idempotency-Key`, para não cobrar duas vezes.
 4. Ele consulta `/requests/{id}/status` com espera crescente (de 2 a 10 s) e, quando fica pronto, baixa o vídeo para `data/results`.
-5. Limite de gerações simultâneas (429/400): o job espera e tenta de novo sozinho. Pedidos que terminam em `failed` ou `nsfw` não são cobrados pelo Higgsfield.
+5. **Vídeos de até 60 s:** se o vídeo passa do limite do modelo (30 s no Genjutsu, 15 s no Light), ele é cortado em partes iguais. Cada parte vira um pedido separado e, no fim, tudo é juntado com o áudio original. Na Fila aparece "2/4 partes prontas". Se uma parte falha, as que ainda não começaram são canceladas.
+6. Limite de gerações simultâneas (429/400): o job espera e tenta de novo sozinho. Pedidos que terminam em `failed` ou `nsfw` não são cobrados pelo Higgsfield.
 
 ## Rodar no seu computador
 
@@ -38,15 +39,40 @@ npm run dev
 Abra http://localhost:5173, crie uma conta e vá em **Configurações**. Lá, cole sua chave no formato `KEY_ID:KEY_SECRET`.
 A chave é criada no console da API do Higgsfield, que é pré-pago em dólar e separado da assinatura do app.
 
-## Colocar no ar (VPS)
+## Colocar no ar (VPS com Docker)
 
+Serve qualquer VPS Linux com 2 GB de RAM ou mais (Hetzner, DigitalOcean, Contabo, Hostinger VPS…). O `docker-compose.yml` sobe o app e o Caddy, que cuida do HTTPS sozinho.
+
+1. No painel do seu domínio, crie um registro **A** (ex.: `studio.seusite.com.br`) apontando para o IP da VPS.
+2. Na VPS, instale o Docker:
+   ```bash
+   curl -fsSL https://get.docker.com | sh
+   ```
+3. Baixe o projeto e configure:
+   ```bash
+   git clone https://github.com/milhondigital/personastudio.git && cd personastudio
+   cp .env.example .env
+   nano .env    # preencha DOMAIN e APP_SECRET (e HF_CREDENTIALS se quiser uma chave do sistema)
+   ```
+4. Suba:
+   ```bash
+   docker compose up -d --build
+   ```
+   Abra `https://SEU_DOMINIO`. O certificado sai sozinho em alguns segundos. As portas 80 e 443 precisam estar abertas.
+
+**Atualizar** depois de mudanças no GitHub:
 ```bash
-npm install && npm run build
-npm start            # serve o site e a API na porta do .env (padrão 3000)
+git pull && docker compose up -d --build
 ```
 
-Use um proxy com HTTPS na frente (Caddy ou Nginx) e um gerenciador de processo (pm2 ou systemd).
-Faça backup da pasta `data/` e **não perca o `APP_SECRET`**: sem ele, as chaves salvas não podem mais ser lidas.
+**Backup:** os dados ficam no volume `app-data`. Para copiar:
+```bash
+docker compose cp app:/data ./backup-$(date +%F)
+```
+
+**Não perca o `APP_SECRET`**: sem ele, as chaves salvas dos alunos não podem mais ser lidas. Se ele mudar, o sistema apaga as chaves ilegíveis e cada aluno cola a dele de novo.
+
+Sem Docker: `npm install && npm run build && npm start`, com ffmpeg e yt-dlp instalados, um proxy HTTPS (Caddy/Nginx) na frente e pm2 ou systemd para manter o processo no ar.
 
 ## Trocar ou adicionar modelos
 
@@ -56,7 +82,7 @@ Os estilos de criação de personagem (prompts base) ficam no mesmo arquivo.
 **Confira com uma chave real antes de abrir para alunos:**
 - `higgsfield/genjutsu/motion-transfer/v1.0` aceita vídeo de 4 s ou mais e usa até 30 s.
 - O endpoint do **Genjutsu Light** não está na referência pública da API. Se for recusado, remova-o do catálogo.
-- O modelo de imagem padrão é o Flux Kontext Max. Se quiser outro (por exemplo, GPT Image), troque o `endpoint` e o `body` conforme a doc em docs.higgsfield.ai.
+- O modelo de imagem padrão é o Flux Kontext Max. Para adicionar outro (por exemplo, GPT Image 2.5), copie o bloco em `IMAGE_MODELS` e troque `endpoint` e `body` pelos da página do modelo em docs.higgsfield.ai. Com mais de um modelo, aparece um seletor na tela de criar personagem.
 
 ## Avisos
 

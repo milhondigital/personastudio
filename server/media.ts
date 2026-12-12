@@ -74,3 +74,44 @@ export function extFromUrl(url: string, fallback: string) {
   const ext = path.extname(new URL(url).pathname).toLowerCase();
   return /^\.(png|jpe?g|webp|mp4)$/.test(ext) ? ext : fallback;
 }
+
+/** Divide o vídeo em partes iguais de no máximo `maxSeconds` (cada uma ≥ 4 s se o vídeo tiver ≥ 4 s). */
+export function planParts(seconds: number, maxSeconds: number): { start: number; duration: number }[] {
+  const n = Math.max(1, Math.ceil(seconds / maxSeconds - 1e-6));
+  const duration = seconds / n;
+  return Array.from({ length: n }, (_, i) => ({ start: i * duration, duration }));
+}
+
+/** Corta um trecho (recodifica para o corte ficar exato). Devolve o caminho relativo da parte. */
+export async function cutPart(rel: string, start: number, duration: number): Promise<string> {
+  const out = path.join("uploads", `${randomToken(9)}.mp4`);
+  await run(
+    "ffmpeg",
+    ["-y", "-ss", start.toFixed(3), "-i", abs(rel), "-t", duration.toFixed(3),
+     "-c:v", "libx264", "-preset", "veryfast", "-crf", "18", "-c:a", "aac", "-movflags", "+faststart", abs(out)],
+    { timeout: 600_000 },
+  );
+  return out;
+}
+
+/**
+ * Junta as partes geradas em um vídeo só e põe por cima o áudio do vídeo original
+ * (fica sincronizado mesmo se algum modelo devolver a parte sem som).
+ */
+export async function joinParts(parts: string[], originalRel: string): Promise<string> {
+  const list = abs(path.join("results", `${randomToken(9)}.txt`));
+  fs.writeFileSync(list, parts.map((p) => `file '${abs(p).replace(/'/g, "'\\''")}'`).join("\n"));
+  const out = path.join("results", `${randomToken(9)}.mp4`);
+  try {
+    await run(
+      "ffmpeg",
+      ["-y", "-f", "concat", "-safe", "0", "-i", list, "-i", abs(originalRel),
+       "-map", "0:v:0", "-map", "1:a:0?", "-c:v", "libx264", "-preset", "veryfast", "-crf", "18",
+       "-c:a", "aac", "-shortest", "-movflags", "+faststart", abs(out)],
+      { timeout: 1_200_000 },
+    );
+  } finally {
+    fs.rmSync(list, { force: true });
+  }
+  return out;
+}

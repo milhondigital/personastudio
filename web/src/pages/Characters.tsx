@@ -81,6 +81,7 @@ function CreateCharacter({ folders, onClose, onSaved }: { folders: Folder[]; onC
   const [models, setModels] = useState<Models | null>(null);
   const [description, setDescription] = useState("");
   const [style, setStyle] = useState("caricatura");
+  const [imageModel, setImageModel] = useState("");
   const [batchId, setBatchId] = useState<string | null>(null);
   const [drafts, setDrafts] = useState<Draft[]>([]);
   const [picked, setPicked] = useState<number[]>([]);
@@ -104,7 +105,7 @@ function CreateCharacter({ folders, onClose, onSaved }: { folders: Folder[]; onC
     setError("");
     setBusy(true);
     try {
-      const r = await api<{ batchId: string }>("/drafts", { body: { description, style, count: 4 } });
+      const r = await api<{ batchId: string }>("/drafts", { body: { description, style, model: imageModel || undefined, count: 4 } });
       setDrafts([]);
       setPicked([]);
       setBatchId(r.batchId);
@@ -150,6 +151,11 @@ function CreateCharacter({ folders, onClose, onSaved }: { folders: Folder[]; onC
             <select value={style} onChange={(e) => setStyle(e.target.value)}>
               {models?.styles.map((s) => <option key={s.id} value={s.id}>{s.label}</option>)}
             </select>
+            {models && models.image.length > 1 && (
+              <select value={imageModel} onChange={(e) => setImageModel(e.target.value)}>
+                {models.image.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}
+              </select>
+            )}
             <button className="btn" disabled={busy || generating || description.trim().length < 5} onClick={generate}>
               {generating ? "Gerando opções…" : drafts.length ? "Gerar de novo" : "Gerar 4 opções"}
             </button>

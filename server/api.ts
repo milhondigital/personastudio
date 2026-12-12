@@ -9,6 +9,7 @@ import { HiggsfieldClient, HiggsfieldError } from "./higgsfield";
 import { CHARACTER_STYLES, IMAGE_MODELS, VIDEO_MODELS, imageModel, videoModel } from "./models";
 import { abs, downloadFromLink, ensureMp4, probeVideo } from "./media";
 import { env } from "./env";
+import { deleteJob } from "./worker";
 
 export const api = express.Router();
 api.use(express.json({ limit: "1mb" }));
@@ -65,16 +66,16 @@ function usage(userId: number) {
   const d = new Date();
   const startDay = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
   const startMonth = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
-  const q = db.prepare("SELECT COALESCE(SUM(est_usd), 0) AS usd FROM jobs WHERE user_id = ? AND status = 'completed' AND finished_at >= ?");
+  const q = db.prepare("SELECT COALESCE(SUM(est_usd), 0) AS usd FROM jobs WHERE user_id = ? AND kind != 'video_part' AND status = 'completed' AND finished_at >= ?");
   return { todayUsd: (q.get(userId, startDay) as { usd: number }).usd, monthUsd: (q.get(userId, startMonth) as { usd: number }).usd };
 }
 
 api.get("/me", (req, res) => {
+  const c = credentialsFor(req.userId); // antes do SELECT: pode remover uma chave ilegível
   const u = db.prepare("SELECT email FROM users WHERE id = ?").get(req.userId) as { email: string };
   const hf = db.prepare("SELECT key_hint, status, last_error, checked_at FROM hf_accounts WHERE user_id = ?").get(req.userId) as
     | { key_hint: string; status: string; last_error: string | null; checked_at: number | null }
     | undefined;
-  const c = credentialsFor(req.userId);
   res.json({
     email: u.email,
     hf: { connected: !!c, source: c?.source ?? null, hint: hf?.key_hint ?? null, status: hf?.status ?? (c ? "ok" : null), lastError: hf?.last_error ?? null, checkedAt: hf?.checked_at ?? null },
@@ -372,7 +373,8 @@ api.get("/jobs", (req, res) => {
   const params: unknown[] = [req.userId];
   let sql = `SELECT id, model, status, character_id AS characterId, character_name AS characterName, input_video, input_seconds AS inputSeconds,
                prompt, params, request_id AS requestId, est_usd AS estUsd, error, result_file, favorite, expires_at AS expiresAt,
-               created_at AS createdAt, finished_at AS finishedAt
+               created_at AS createdAt, finished_at AS finishedAt, progress,
+               (SELECT COUNT(*) FROM jobs p WHERE p.parent_id = jobs.id) AS parts
              FROM jobs WHERE user_id = ? AND kind = 'video'`;
   if (group) {
     sql += ` AND status IN (${group.map(() => "?").join(",")})`;
@@ -413,8 +415,22 @@ const jobOwned = (userId: number, id: number) => {
 
 api.post("/jobs/:id/cancel", ah(async (req, res) => {
   const j = jobOwned(req.userId, Number(req.params.id));
+  const markCanceled = (id: number) =>
+    db.prepare("UPDATE jobs SET status = 'canceled', error = 'Cancelado.', finished_at = ? WHERE id = ?").run(now(), id);
   if (j.status === "pending") {
-    db.prepare("UPDATE jobs SET status = 'canceled', error = 'Cancelado.', finished_at = ? WHERE id = ?").run(now(), j.id);
+    markCanceled(j.id);
+    return res.json({ ok: true });
+  }
+  // Vídeo dividido em partes: cancela as que ainda não começaram a gerar.
+  const parts = db.prepare("SELECT id, status, request_id FROM jobs WHERE parent_id = ?").all(j.id) as { id: number; status: string; request_id: string | null }[];
+  if (parts.length) {
+    if (parts.some((p) => p.status === "running")) throw new Bad("Alguma parte já está gerando; não dá mais para cancelar.");
+    const c = credentialsFor(req.userId);
+    for (const p of parts) {
+      if (p.status === "queued" && c) await new HiggsfieldClient(c.credentials).cancel(p.request_id!).catch(() => {});
+      if (["pending", "queued"].includes(p.status)) markCanceled(p.id);
+    }
+    markCanceled(j.id);
     return res.json({ ok: true });
   }
   if (j.status !== "queued") throw new Bad("Só dá para cancelar enquanto está na fila do Higgsfield.");
@@ -449,8 +465,7 @@ api.patch("/jobs/:id", ah((req, res) => {
 api.delete("/jobs/:id", ah((req, res) => {
   const j = jobOwned(req.userId, Number(req.params.id));
   if (["pending", "queued", "running"].includes(j.status)) throw new Bad("Cancele antes de apagar.");
-  if (j.result_file) fs.rmSync(abs(j.result_file), { force: true });
-  db.prepare("DELETE FROM jobs WHERE id = ?").run(j.id);
+  deleteJob(j.id, false);
   res.json({ ok: true });
 }));
 

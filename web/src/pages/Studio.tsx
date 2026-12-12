@@ -100,7 +100,7 @@ export default function Studio() {
   const estimate = useMemo(() => {
     if (!model?.listUsdPerSecond || !videos.length || !selected.length) return null;
     const rate = model.listUsdPerSecond[resolution] ?? 0;
-    const secs = videos.reduce((s, v) => s + Math.min(v.seconds, model.maxSeconds) * 2, 0);
+    const secs = videos.reduce((s, v) => s + v.seconds * 2, 0); // cobra entrada + saída
     return rate * secs * selected.length;
   }, [model, resolution, videos, selected]);
 
@@ -175,9 +175,9 @@ export default function Studio() {
               <div key={v.upload} className="video-item">
                 <video src={v.url} muted controls preload="metadata" />
                 <div className="row between small">
-                  <span className={model && v.seconds > model.maxSeconds ? "warn-text" : "muted"}>
+                  <span className="muted">
                     {v.seconds.toFixed(1)} s · {v.width}×{v.height}
-                    {model && v.seconds > model.maxSeconds && ` (usa só ${model.maxSeconds} s)`}
+                    {model && v.seconds > model.maxSeconds && ` · vai em ${Math.ceil(v.seconds / model.maxSeconds - 1e-6)} partes`}
                   </span>
                   <button className="link" onClick={() => setVideos((vs) => vs.filter((x) => x !== v))}>Remover</button>
                 </div>
@@ -194,11 +194,16 @@ export default function Studio() {
             <span>Modelo</span>
             <select value={modelId} onChange={(e) => setModelId(e.target.value)}>
               {models?.video.map((m) => (
-                <option key={m.id} value={m.id}>{m.label} (até {m.maxSeconds} s)</option>
+                <option key={m.id} value={m.id}>{m.label} ({m.maxSeconds} s por parte)</option>
               ))}
             </select>
           </label>
-          {model && <p className="muted small">{model.note}</p>}
+          {model && (
+            <p className="muted small">
+              {model.note} Vídeos com mais de {model.maxSeconds} s são divididos em partes iguais, gerados separadamente e
+              juntados no final com o áudio original.
+            </p>
+          )}
           <label className="field">
             <span>Resolução</span>
             <div className="chips">

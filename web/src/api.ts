@@ -54,6 +54,8 @@ export interface Job {
   resolution: string;
   inputUrl: string | null;
   resultUrl: string | null;
+  progress: string | null;
+  parts: number;
 }
 
 export interface VideoModel {

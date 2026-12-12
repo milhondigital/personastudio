@@ -17,12 +17,15 @@ export interface VideoModel {
   maxSeconds: number;
   maxImages: number;
   resolutions: string[];
+  /** Vídeos maiores que maxSeconds são divididos em partes automaticamente (até 60 s no total). */
   /** Preço de tabela em US$/s (antes do /estimate). Cobra-se saída + entrada. */
   listUsdPerSecond?: Record<string, number>;
   note: string;
   body(input: { videoUrl: string; imageUrls: string[]; prompt: string; resolution: string }): object;
 }
 
+// Para adicionar outro modelo de imagem (ex.: GPT Image), copie o bloco abaixo e troque `endpoint` e `body`
+// pelos valores da página do modelo em docs.higgsfield.ai. Ele aparece sozinho na tela de criar personagem.
 export const IMAGE_MODELS: ImageModel[] = [
   {
     id: "flux-kontext-max",
@@ -41,7 +44,7 @@ export const VIDEO_MODELS: VideoModel[] = [
     maxSeconds: 30,
     maxImages: 8,
     resolutions: ["720p", "1080p"],
-    note: "Troca a pessoa do vídeo pelo personagem e mantém movimento, câmera, fundo e luz. Usa até 30 s do vídeo.",
+    note: "Troca a pessoa do vídeo pelo personagem e mantém movimento, câmera, fundo e luz.",
     body: ({ videoUrl, imageUrls, prompt, resolution }) => ({ video_url: videoUrl, image_urls: imageUrls, prompt, resolution }),
   },
   {
@@ -53,7 +56,7 @@ export const VIDEO_MODELS: VideoModel[] = [
     maxImages: 8,
     resolutions: ["480p", "720p", "1080p"],
     listUsdPerSecond: { "480p": 0.05, "720p": 0.1, "1080p": 0.2 },
-    note: "Versão mais barata. Usa os primeiros 15 s do vídeo e mantém o áudio.",
+    note: "Versão mais barata (endpoint ainda não confirmado na doc pública).",
     body: ({ videoUrl, imageUrls, prompt, resolution }) => ({ video_url: videoUrl, image_urls: imageUrls, prompt, resolution }),
   },
 ];

@@ -85,4 +85,16 @@ CREATE INDEX IF NOT EXISTS jobs_user ON jobs(user_id, kind, status);
 CREATE INDEX IF NOT EXISTS jobs_work ON jobs(status, next_poll_at);
 `);
 
+// Migrações simples: colunas novas em bancos já existentes.
+const jobCols = new Set((db.prepare("PRAGMA table_info(jobs)").all() as { name: string }[]).map((c) => c.name));
+for (const [col, type] of [
+  ["parent_id", "INTEGER REFERENCES jobs(id) ON DELETE CASCADE"], // parte de um vídeo dividido
+  ["part_index", "INTEGER"],
+  ["part_start", "REAL"],                                          // início da parte no vídeo original (s)
+  ["progress", "TEXT"],                                            // texto curto para a Fila
+]) {
+  if (!jobCols.has(col)) db.exec(`ALTER TABLE jobs ADD COLUMN ${col} ${type}`);
+}
+db.exec("CREATE INDEX IF NOT EXISTS jobs_parent ON jobs(parent_id)");
+
 export const now = () => Date.now();
